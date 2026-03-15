@@ -33,6 +33,7 @@ from apps.issue_events.models import (
     IssueEvent,
     IssueEventType,
     IssueHash,
+    IssueSearchIndex,
     TagKey,
     TagValue,
 )
@@ -254,6 +255,7 @@ def update_issues(processing_events: list[ProcessingEvent]):
                 issues_to_update[issue_id].last_release_id = processing_event.release_id
         else:
             issues_to_update[issue_id] = IssueUpdate(
+                organization_id=processing_event.organization_id,
                 last_seen=processing_event.received,
                 search_vector=vector,
                 last_release_id=processing_event.release_id,
@@ -290,6 +292,26 @@ def update_issues(processing_events: list[ProcessingEvent]):
             "WHERE issue_events_issue.id = v.id"
         )
         cursor.execute(sql)
+
+        # Update search index table (dual-write during transition)
+        search_data = sorted(
+            [
+                (issue_id, value.organization_id, value.search_vector)
+                for issue_id, value in issues_to_update.items()
+            ],
+            key=itemgetter(0),
+        )
+        search_args = ",".join(cursor.mogrify("(%s,%s,%s)", x) for x in search_data)
+        # INSERT for issues without a search index row yet (pre-existing issues),
+        # UPDATE for issues that already have one.
+        search_sql = (
+            "INSERT INTO issue_events_issuesearchindex (issue_id, organization_id, fts_document) "
+            f"SELECT v.id, v.org_id, to_tsvector('english'::regconfig, v.new_text) "
+            f"FROM (VALUES {search_args}) AS v(id, org_id, new_text) "
+            "ON CONFLICT (issue_id, organization_id) DO UPDATE SET "
+            f"fts_document = append_and_limit_tsvector(issue_events_issuesearchindex.fts_document, EXCLUDED.fts_document::text, {max_lexemes}, 'english'::regconfig)"
+        )
+        cursor.execute(search_sql)
 
 
 def generate_contexts(event: TaskIssueEvent) -> Contexts:
@@ -886,12 +908,16 @@ def process_issue_events(
                 issue_defaults["short_id"] = cursor.fetchone()[0]
             try:
                 with transaction.atomic():
+                    search_text = get_search_vector(processing_event)
                     issue = Issue.objects.create(
                         project_id=project_id,
-                        search_vector=SearchVector(
-                            Value(get_search_vector(processing_event))
-                        ),
+                        search_vector=SearchVector(Value(search_text)),
                         **issue_defaults,
+                    )
+                    IssueSearchIndex.objects.create(
+                        issue=issue,
+                        organization_id=processing_event.organization_id,
+                        fts_document=SearchVector(Value(search_text)),
                     )
                     new_issue_hash = IssueHash.objects.create(
                         issue=issue,
@@ -951,9 +977,7 @@ def process_issue_events(
         # Add set of issue_ids for alerts to process later
         # Lua script: atomically SADD + EXPIRE in a single round-trip
         driver = caches["default"].get_raw_client()
-        issue_ids_bytes = [
-            str(event.issue_id).encode() for event in processing_events
-        ]
+        issue_ids_bytes = [str(event.issue_id).encode() for event in processing_events]
         driver.eval_sync(
             "local added = redis.call('SADD', KEYS[1], unpack(ARGV))\n"
             "if added > 0 then\n"

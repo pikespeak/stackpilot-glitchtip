@@ -166,6 +166,35 @@ class Issue(SoftDeleteModel):
         return ""
 
 
+class IssueSearchIndex(models.Model):
+    """
+    Partitioned search index for issues, decoupled from the main Issue table.
+
+    Hash-partitioned by organization_id to enable partition pruning on all
+    org-scoped queries. Holds the tsvector so GIN index maintenance doesn't
+    impact the hot Issue write path (count/last_seen updates).
+    """
+
+    # 8-byte alignment: FKs
+    issue = models.OneToOneField(
+        Issue, on_delete=models.CASCADE, related_name="search_index"
+    )
+    organization = models.ForeignKey(
+        "organizations_ext.Organization",
+        on_delete=models.DO_NOTHING,
+    )
+
+    pk = models.CompositePrimaryKey("issue", "organization")
+
+    # Variable-width
+    fts_document = SearchVectorField(editable=False, default="")
+
+    class Meta:
+        indexes = [
+            GinIndex(fields=["fts_document"]),
+        ]
+
+
 class IssueHash(models.Model):
     issue = models.ForeignKey(Issue, on_delete=models.CASCADE, related_name="hashes")
     # Redundant project allows for unique constraint

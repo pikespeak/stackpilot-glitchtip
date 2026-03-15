@@ -171,10 +171,14 @@ def filter_issue_list(
                 if "*" in search_query:
                     qs = qs.filter(
                         Q(title__ilike=f"%{search_query.replace('*', '%')}%")
+                        | Q(search_index__fts_document=search_query)
                         | Q(search_vector=search_query)
                     )
                 else:
-                    qs = qs.filter(search_vector=search_query)
+                    qs = qs.filter(
+                        Q(search_index__fts_document=search_query)
+                        | Q(search_vector=search_query)
+                    )
                 # Search queries must be at end of query string, finished when parsing
                 break
 
