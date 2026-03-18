@@ -264,6 +264,8 @@ CORS_ALLOW_HEADERS = list(default_headers) + [
 
 CSRF_TRUSTED_ORIGINS = env.list("CSRF_TRUSTED_ORIGINS", str, [])
 SECURE_BROWSER_XSS_FILTER = True
+X_FRAME_OPTIONS = env.str("X_FRAME_OPTIONS", "DENY")
+CSP_FRAME_ANCESTORS = env.list("CSP_FRAME_ANCESTORS", str, ["'self'"])
 CSP_DEFAULT_SRC = env.list("CSP_DEFAULT_SRC", str, ["'self'"])
 CSP_STYLE_SRC = env.list(
     "CSP_STYLE_SRC", str, ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"]
